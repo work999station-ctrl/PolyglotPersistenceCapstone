@@ -1,0 +1,69 @@
+The Big Picture (What is "Polyglot Persistence"?)
+
+Instead of forcing every kind of data into one database, you build one unified application about one real-world domain using two database engines working together:
+
+PostgreSQL is the main backbone (where structured, transactional, rule-heavy data lives).
+One NoSQL database (MongoDB, Neo4j, or Cassandra) handles one specific slice of the same domain where SQL is awkward or slow.
+Then you benchmark and tune your PostgreSQL database with realistic data volume to prove you can make it fast.
+
+Everything must run inside your standard course Docker lab (no extra tools or changed versions) and rebuild cleanly from scratch (docker compose down -v then up).
+
+Step 1: Choose One Domain
+
+Pick a topic that is small enough to finish well, but has two different kinds of workloads (strict relational transactions + a NoSQL-friendly part). Examples from the PDF:
+
+University records: students/programs/grades in PostgreSQL + course prerequisites graph in Neo4j.
+Hospital / clinic: patients/staff/appointments in PostgreSQL + flexible nested visit/medical records in MongoDB.
+Library network: branches/members/loans in PostgreSQL + varying book/media catalog in MongoDB.
+E-commerce / marketplace: orders/inventory/payments in PostgreSQL + product catalog in MongoDB (or "who bought also bought" recommendations in Neo4j).
+Ride-hailing / logistics: drivers/vehicles/trips in PostgreSQL + high-volume GPS position stream in Cassandra.
+Social / streaming catalog: users/media in PostgreSQL + follow graph in Neo4j (or activity feed in Cassandra).
+
+(You can also propose your own domain if you clear it with your instructor first. Each group must have a different domain.)
+
+Step 2: Component A — The PostgreSQL Core (The Backbone)
+
+This is the heart of your system. You need to build:
+
+Normalized Tables (3NF): At least 6 tables with Primary Keys, Foreign Keys, and meaningful CHECK / UNIQUE constraints.
+Object-Relational Features (Ch. 3):
+At least 1 composite type (e.g., an address or money_amount custom type).
+At least 1 array / collection column (e.g., tags TEXT[]).
+Table inheritance (e.g., person -> student / instructor) OR a clear written explanation of why inheritance doesn't fit your domain.
+PL/pgSQL Business Logic: At least 2 functions, 1 trigger, and 1 procedure doing real work (validation, calculated fields, audit logs, or business actions).
+Concurrency-Safe Critical Operation: Pick one operation where two users acting at the same time could break data (e.g., two customers buying the last item, transferring money, booking the last seat). Make it transaction-safe (using isolation levels or explicit row locking like SELECT ... FOR UPDATE), and explain which concurrency anomaly (lost update, dirty read, phantom read, etc.) it prevents and how.
+Views: At least 1 regular VIEW and 1 MATERIALIZED VIEW.
+Security: At least 3 roles (e.g., app_read, app_write, admin), proper GRANT / REVOKE permissions, and Row-Level Security (RLS) on at least 1 table (so users only see/edit their own rows).
+Step 3: Component B — The NoSQL Store (One Specialized Slice)
+
+Take one piece of the same domain (do not invent a separate unrelated app) and put it in the NoSQL engine that fits best:
+
+MongoDB if the slice has nested, varied, or evolving documents (like clinic visit notes or product specs).
+Neo4j if the slice is all about multi-hop relationships/paths (like prerequisites, social follows, or recommendations).
+Cassandra if the slice is a massive write-heavy time-series or log (like GPS pings or activity feeds).
+
+What you must deliver for B:
+
+Native modeling (documents, graph nodes/edges, or wide-row partition keys — not a copy-paste of SQL tables).
+Representative data derived from your domain (~10k–50k documents, or a few thousand graph nodes with real links).
+At least 5 meaningful queries, including at least one aggregation (MongoDB), path/traversal (Neo4j), or partition-aware query (Cassandra).
+A half-page justification: Explain the access pattern, why this NoSQL engine fits it, and what you would lose if you kept it in PostgreSQL.
+Step 4: Component C — Performance & Tuning Study (PostgreSQL)
+
+Prove that your PostgreSQL database handles real scale:
+
+Generate realistic data volume using PostgreSQL's generate_series (no need to hunt for real datasets):
+Lookup tables: ~100 – 1,000 rows
+Entity tables (users, products): ~1,000 – 10,000 rows
+Main "event" table (orders, loans, trips, visits): ~100,000 – 1,000,000 rows (crucial: if it's under ~10k rows, sequential scans are too fast and your tuning won't show any difference!).
+Before Tuning: Pick 3 representative queries and run EXPLAIN (ANALYZE, BUFFERS). Make sure the un-indexed Seq Scan actually takes hundreds of milliseconds so the problem is visible.
+Add Indexes & Re-measure: Add the right indexes — including B-tree indexes and at least one GIN index (for your array or JSONB column). Run EXPLAIN (ANALYZE, BUFFERS) again and record the before/after query plans and timings in a comparison table.
+Trade-off Discussion: Explain at least one downside of adding those indexes (e.g., slower INSERT/UPDATE/DELETE writes or extra disk storage).
+
+(Optional Bonus: Distribute one hot table using Citus (create_distributed_table) via docker compose --profile citus up -d and compare single-node vs. distributed query performance.)
+
+Step 5: Final Deliverables & Defense
+Code + Seed Scripts + README: Clean folder/repo that rebuilds everything automatically on the course Docker lab (docker compose down -v then up).
+Written Report (8–15 pages): Domain description, ER/schema diagram, design justifications, transaction-safety proof, security model, performance before/after numbers, and short reflection.
+Slide Deck (10–15 slides): The story of your system, key design decisions, and performance results.
+Oral Defense + Live Demo: Every group member must understand and be able to explain every line of code (both PostgreSQL and NoSQL), even if AI helped you learn.
