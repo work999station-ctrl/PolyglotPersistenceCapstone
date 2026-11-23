@@ -1,0 +1,51 @@
+=== Component C: Storage & Write Trade-Off Benchmark Results ===
+PostgreSQL 17.11 (Debian 17.11-1.pgdg13+2) on x86_64-pc-linux-gnu
+
+======================================================================
+TRADE-OFF 1: STORAGE FOOTPRINT OVERHEAD ANALYSIS
+======================================================================
+ table_name  | heap_size | total_index_size | total_size | index_overhead_pct 
+-------------+-----------+------------------+------------+--------------------
+ order_items | 28 MB     | 32 MB            | 60 MB      |             115.92
+ orders      | 35 MB     | 17 MB            | 52 MB      |              50.01
+ products    | 3824 kB   | 1688 kB          | 5552 kB    |              44.14
+ customers   | 1704 kB   | 1080 kB          | 2824 kB    |              63.38
+ sellers     | 120 kB    | 88 kB            | 240 kB     |              73.33
+(5 rows)
+
+Time: 5.751 ms
+
+ table_name  |         index_name         | access_method | index_size | is_unique 
+-------------+----------------------------+---------------+------------+-----------
+ order_items | uq_order_product           | btree         | 18 MB      | t
+ order_items | order_items_pkey           | btree         | 10 MB      | t
+ order_items | idx_order_items_product_id | btree         | 3712 kB    | f
+ orders      | idx_orders_placed_status   | btree         | 7176 kB    | f
+ orders      | idx_orders_customer_placed | btree         | 6184 kB    | f
+ orders      | orders_pkey                | btree         | 4408 kB    | t
+ products    | products_sku_key           | btree         | 784 kB     | t
+ products    | products_pkey              | btree         | 568 kB     | t
+ products    | idx_products_seller_id     | btree         | 192 kB     | f
+ products    | idx_products_tags_gin      | gin           | 144 kB     | f
+(10 rows)
+
+Time: 2.629 ms
+
+======================================================================
+TRADE-OFF 2: WRITE AMPLIFICATION (INSERT LATENCY) BENCHMARK
+======================================================================
+----------------------------------------------------------------------
+Test A: Inserting 25,000 rows into UNINDEXED table (PK only)...
+----------------------------------------------------------------------
+INSERT 0 25000
+Time: 91.388 ms (273,558 rows/sec)
+
+----------------------------------------------------------------------
+Test B: Inserting 25,000 rows into FULLY INDEXED table (PK + 2 B-Trees)...
+----------------------------------------------------------------------
+INSERT 0 25000
+Time: 169.167 ms (147,783 rows/sec)
+
+Write Latency Overhead: +85.11% (+77.78 ms)
+Throughput Factor: Unindexed is 1.85x faster than Indexed
+Trade-off benchmarks completed.

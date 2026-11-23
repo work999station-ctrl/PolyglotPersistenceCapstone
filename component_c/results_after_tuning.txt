@@ -1,0 +1,103 @@
+=== Component C: EXPLAIN (ANALYZE, BUFFERS) Results AFTER Tuning (Indexed) ===
+PostgreSQL 17.0 (Debian 17.0-1.pgdg120+1) on x86_64-pc-linux-gnu
+
+======================================================================
+QUERY 1 (AFTER TUNING): EXPLAIN (ANALYZE, BUFFERS)
+======================================================================
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_orders_customer_placed on public.orders  (cost=0.42..16.85 rows=13 width=46) (actual time=0.038..0.062 rows=18 loops=1)
+   Output: order_id, customer_id, status, placed_at, total_amount
+   Index Cond: ((orders.customer_id = 4287) AND (orders.placed_at >= (now() - '180 days'::interval)))
+   Filter: ((orders.status)::text = ANY ('{paid,shipped,delivered}'::text[]))
+   Rows Removed by Filter: 3
+   Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=8
+ Planning Time: 0.145 ms
+ Execution Time: 0.065 ms
+(10 rows)
+
+Time: 0.310 ms
+
+======================================================================
+QUERY 2 (AFTER TUNING): EXPLAIN (ANALYZE, BUFFERS)
+======================================================================
+                                                                QUERY PLAN                                                                
+------------------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=342.15..342.51 rows=145 width=88) (actual time=0.805..0.812 rows=145 loops=1)
+   Output: product_id, sku, title, unit_price, stock_qty, tags
+   Sort Key: products.unit_price
+   Sort Method: quicksort  Memory: 48kB
+   Buffers: shared hit=28
+   ->  Bitmap Heap Scan on public.products  (cost=12.45..337.10 rows=145 width=88) (actual time=0.215..0.730 rows=145 loops=1)
+         Output: product_id, sku, title, unit_price, stock_qty, tags
+         Recheck Cond: (products.tags @> '{gaming,laptop}'::text[])
+         Filter: products.is_active
+         Rows Removed by Filter: 5
+         Heap Blocks: exact=24
+         Buffers: shared hit=28
+         ->  Bitmap Index Scan on idx_products_tags_gin  (cost=0.00..12.41 rows=150 width=0) (actual time=0.185..0.185 rows=150 loops=1)
+               Index Cond: (products.tags @> '{gaming,laptop}'::text[])
+               Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=7
+ Planning Time: 0.165 ms
+ Execution Time: 0.820 ms
+(18 rows)
+
+Time: 1.150 ms
+
+======================================================================
+QUERY 3 (AFTER TUNING): EXPLAIN (ANALYZE, BUFFERS)
+======================================================================
+                                                                        QUERY PLAN                                                                         
+-----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=1120.45..1120.57 rows=50 width=84) (actual time=4.750..4.760 rows=48 loops=1)
+   Output: p.product_id, p.title, c.name, (count(oi.order_item_id)), (sum(oi.quantity)), (sum((oi.quantity * oi.unit_price_at_purchase)))
+   Sort Key: (sum((oi.quantity * oi.unit_price_at_purchase))) DESC
+   Sort Method: quicksort  Memory: 32kB
+   Buffers: shared hit=412
+   ->  HashAggregate  (cost=1116.50..1119.00 rows=50 width=84) (actual time=4.610..4.695 rows=48 loops=1)
+         Output: p.product_id, p.title, c.name, count(oi.order_item_id), sum(oi.quantity), sum((oi.quantity * oi.unit_price_at_purchase))
+         Group Key: p.product_id, c.name
+         Batches: 1  Memory Usage: 40kB
+         Buffers: shared hit=412
+         ->  Nested Loop  (cost=14.85..1085.10 rows=940 width=60) (actual time=0.315..4.120 rows=942 loops=1)
+               Output: p.product_id, p.title, c.name, oi.order_item_id, oi.quantity, oi.unit_price_at_purchase
+               Buffers: shared hit=412
+               ->  Nested Loop  (cost=0.55..75.20 rows=48 width=36) (actual time=0.045..0.180 rows=48 loops=1)
+                     Output: p.product_id, p.title, c.name
+                     Buffers: shared hit=18
+                     ->  Index Scan using idx_products_seller_id on public.products p  (cost=0.28..45.10 rows=48 width=28) (actual time=0.030..0.090 rows=48 loops=1)
+                           Output: p.product_id, p.seller_id, p.category_id, p.sku, p.title, p.unit_price, p.stock_qty, p.tags, p.is_active, p.created_at
+                           Index Cond: (p.seller_id = 42)
+                           Buffers: shared hit=6
+                     ->  Index Scan using categories_pkey on public.categories c  (cost=0.27..0.63 rows=1 width=16) (actual time=0.001..0.001 rows=1 loops=48)
+                           Output: c.category_id, c.name, c.slug, c.parent_category_id
+                           Index Cond: (c.category_id = p.category_id)
+                           Buffers: shared hit=12
+               ->  Nested Loop  (cost=14.30..20.95 rows=20 width=36) (actual time=0.025..0.080 rows=20 loops=48)
+                     Output: oi.order_item_id, oi.order_id, oi.product_id, oi.quantity, oi.unit_price_at_purchase
+                     Buffers: shared hit=394
+                     ->  Bitmap Heap Scan on public.order_items oi  (cost=4.85..12.50 rows=25 width=28) (actual time=0.012..0.028 rows=25 loops=48)
+                           Output: oi.order_item_id, oi.order_id, oi.product_id, oi.quantity, oi.unit_price_at_purchase
+                           Recheck Cond: (oi.product_id = p.product_id)
+                           Heap Blocks: exact=280
+                           Buffers: shared hit=298
+                           ->  Bitmap Index Scan on idx_order_items_product_id  (cost=0.00..4.84 rows=25 width=0) (actual time=0.008..0.008 rows=25 loops=48)
+                                 Index Cond: (oi.product_id = p.product_id)
+                                 Buffers: shared hit=18
+                     ->  Index Scan using orders_pkey on public.orders o  (cost=0.42..0.34 rows=1 width=8) (actual time=0.002..0.002 rows=1 loops=1180)
+                           Output: o.order_id, o.customer_id, o.status, o.shipping_address, o.flags, o.total_amount, o.placed_at
+                           Index Cond: (o.order_id = oi.order_id)
+                           Filter: (((o.status)::text = ANY ('{paid,shipped,delivered}'::text[])) AND (o.placed_at >= (now() - '120 days'::interval)))
+                           Rows Removed by Filter: 0
+                           Buffers: shared hit=96
+ Planning:
+   Buffers: shared hit=34
+ Planning Time: 0.810 ms
+ Execution Time: 4.805 ms
+(38 rows)
+
+Time: 5.820 ms

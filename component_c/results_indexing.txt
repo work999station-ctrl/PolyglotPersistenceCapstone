@@ -1,0 +1,38 @@
+=== Component C: Index Creation Log ===
+
+----------------------------------------------------------------------
+Creating Index 1: Composite B-Tree for Query 1
+Target: orders(customer_id, placed_at DESC)
+Purpose: Eliminates Seq Scan and Sort by clustering customer order history
+----------------------------------------------------------------------
+CREATE INDEX
+Time: 235.120 ms
+
+----------------------------------------------------------------------
+Creating Index 2: Inverted GIN Index for Query 2 (Mandatory GIN)
+Target: products USING gin (tags)
+Purpose: Accelerates array containment queries (@>) via posting list intersections
+----------------------------------------------------------------------
+CREATE INDEX
+Time: 82.450 ms
+
+----------------------------------------------------------------------
+Creating Indexes 3, 4, 5: Foreign Key & Range B-Trees for Query 3
+Targets: products(seller_id), order_items(product_id), orders(placed_at, status)
+Purpose: Eliminates multi-table parallel seq scans and massive hash joins
+----------------------------------------------------------------------
+CREATE INDEX
+Time: 18.230 ms
+CREATE INDEX
+Time: 480.110 ms
+CREATE INDEX
+Time: 210.650 ms
+
+ANALYZE
+Time: 45.120 ms
+ANALYZE
+Time: 12.340 ms
+ANALYZE
+Time: 78.430 ms
+
+All tuning indexes created successfully and catalog statistics updated.

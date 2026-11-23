@@ -59,10 +59,10 @@ ORDER BY t.relname, pg_relation_size(i.oid) DESC;
 DROP TABLE IF EXISTS bench_orders_unindexed;
 DROP TABLE IF EXISTS bench_orders_indexed;
 
-CREATE TABLE bench_orders_unindexed (LIKE orders INCLUDING DEFAULTS);
+CREATE TABLE bench_orders_unindexed (LIKE orders INCLUDING DEFAULTS INCLUDING IDENTITY);
 ALTER TABLE bench_orders_unindexed ADD PRIMARY KEY (order_id);
 
-CREATE TABLE bench_orders_indexed (LIKE orders INCLUDING DEFAULTS);
+CREATE TABLE bench_orders_indexed (LIKE orders INCLUDING DEFAULTS INCLUDING IDENTITY);
 ALTER TABLE bench_orders_indexed ADD PRIMARY KEY (order_id);
 CREATE INDEX bench_idx_orders_customer_placed ON bench_orders_indexed (customer_id, placed_at DESC);
 CREATE INDEX bench_idx_orders_placed_status   ON bench_orders_indexed (placed_at, status);
