@@ -27,10 +27,10 @@ function pick(arr) {
 }
 
 // ----------------------------------------------------------------------------
-// 1. Generate 20,000 Product Reviews (referencing pg_product_id 1..20000
-//    and pg_customer_id 1..10000 from PostgreSQL)
+// 1. Generate 20,000 Product Reviews (referencing pg_product_id 1..25000
+//    and pg_customer_id 1..10000 from PostgreSQL 05_seed_volume.sql)
 // ----------------------------------------------------------------------------
-const TOTAL_PRODUCTS = 20000;
+const TOTAL_PRODUCTS = 25000;
 const TOTAL_REVIEWS = 20000;
 
 const prosPool = [
@@ -341,8 +341,10 @@ for (const p of refProducts) {
 }
 
 // ----------------------------------------------------------------------------
-// 4. Generate Remaining 19,985 Products (pg_product_id 16..20000)
-//    Each category uses its own authentic nested specs schema!
+// 4. Generate Remaining 24,985 Products (pg_product_id 16..25000)
+//    IDs, SKUs, seller_id, base_price, and is_active match PostgreSQL
+//    05_seed_volume.sql deterministically 1-to-1!
+//    Each category uses its own authentic nested specs schema.
 // ----------------------------------------------------------------------------
 const categoriesMeta = [
   { id: 5,  name: "Laptops",           slug: "laptops",         parent: "electronics" },
@@ -362,16 +364,28 @@ const sizesClothing = ["S", "M", "L", "XL"];
 const sizesShoe = ["40", "41", "42", "43", "44"];
 
 for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
-  const cat = categoriesMeta[(pid - 16) % categoriesMeta.length];
-  const sellerId = randInt(1, 1000);
-  const sellerObj = sellersRef[sellerId] || {
-    pg_seller_id: sellerId,
-    store_name: `Marketplace Seller #${sellerId}`,
-    verified: (sellerId % 4 !== 0)
+  const catTemplate = categoriesMeta[(pid - 16) % categoriesMeta.length];
+  const pgCategoryId = (pid % 100) + 1;
+  const cat = {
+    id: pgCategoryId,
+    name: catTemplate.name,
+    slug: catTemplate.slug,
+    parent: catTemplate.parent
   };
 
+  // Match PostgreSQL 05_seed_volume.sql seller_id = (pid % 500) + 1
+  const sellerId = (pid % 500) + 1;
+  const sellerObj = sellersRef[sellerId] || {
+    pg_seller_id: sellerId,
+    store_name: `Vendor ${sellerId} Store`,
+    verified: (sellerId % 3 === 0)
+  };
+
+  // Match PostgreSQL 05_seed_volume.sql unit_price & is_active formulas
+  const basePrice = Math.round((150.00 + ((pid * 37) % 180000) + ((pid % 99) * 0.50)) * 100) / 100;
+  const isActive = (pid % 25 !== 0);
+
   let title = "";
-  let basePrice = 5000;
   let tags = [];
   let specs = {};
   let variants = [];
@@ -382,7 +396,6 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
     const cap = pick([256, 512, 1024, 2048]);
     const stType = pick(["NVMe", "NVMe", "SATA SSD"]);
     title = `${brand} WorkStation Series ${pid}`;
-    basePrice = randInt(75000, 320000);
     tags = ["laptop", stType === "NVMe" ? "nvme" : "ssd", ram >= 16 ? "pro" : "student"];
     specs = {
       brand: brand,
@@ -393,15 +406,14 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
       ports: ["USB-C", "HDMI 2.1", "USB-A"]
     };
     variants = [
-      { variant_sku: `SKU-${pid}-A`, attributes: { color: pick(["Silver", "Black", "Grey"]), ram_gb: ram }, price_delta: 0, available: nextRand() < 0.85 },
-      { variant_sku: `SKU-${pid}-B`, attributes: { color: "Black", ram_gb: ram * 2 }, price_delta: 25000, available: nextRand() < 0.7 }
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-A`, attributes: { color: pick(["Silver", "Black", "Grey"]), ram_gb: ram }, price_delta: 0, available: nextRand() < 0.85 },
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-B`, attributes: { color: "Black", ram_gb: ram * 2 }, price_delta: 25000, available: nextRand() < 0.7 }
     ];
   } else if (cat.slug === "smartphones") {
     const brand = pick(phoneBrands);
     const storageGb = pick([64, 128, 256, 512]);
     const has5g = nextRand() < 0.75;
     title = `${brand} SmartPhone Model ${pid}`;
-    basePrice = randInt(28000, 150000);
     tags = has5g ? ["smartphone", "5g", "android"] : ["smartphone", "4g", "budget"];
     specs = {
       brand: brand,
@@ -413,13 +425,12 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
       supports_5g: has5g
     };
     variants = [
-      { variant_sku: `SKU-${pid}-A`, attributes: { color: pick(colors), storage_gb: storageGb }, price_delta: 0, available: true },
-      { variant_sku: `SKU-${pid}-B`, attributes: { color: pick(colors), storage_gb: storageGb * 2 }, price_delta: 12000, available: nextRand() < 0.6 }
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-A`, attributes: { color: pick(colors), storage_gb: storageGb }, price_delta: 0, available: true },
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-B`, attributes: { color: pick(colors), storage_gb: storageGb * 2 }, price_delta: 12000, available: nextRand() < 0.6 }
     ];
   } else if (cat.slug === "audio-wearables") {
     const brand = pick(["Anker", "Sony", "JBL", "FitPulse", "Xiaomi"]);
     title = `${brand} Audio Gear ${pid}`;
-    basePrice = randInt(4500, 42000);
     tags = ["audio", "wireless", "bluetooth", nextRand() < 0.5 ? "anc" : "sport"];
     specs = {
       brand: brand,
@@ -428,13 +439,12 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
       features: pick([["Active Noise Cancellation", "Fast Charge"], ["Waterproof IPX7", "Touch Controls"]])
     };
     variants = [
-      { variant_sku: `SKU-${pid}-A`, attributes: { color: pick(["Black", "White", "Navy"]) }, price_delta: 0, available: true }
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-A`, attributes: { color: pick(["Black", "White", "Navy"]) }, price_delta: 0, available: true }
     ];
   } else if (cat.slug === "men-clothing") {
     const color = pick(colors);
     const size = pick(sizesClothing);
     title = `Numidia Essential Apparel #${pid}`;
-    basePrice = randInt(1800, 9500);
     tags = ["clothing", "cotton", "casual"];
     specs = {
       brand: pick(["Numidia", "AtlasWear", "CirtaTextiles"]),
@@ -444,12 +454,11 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
       care_instructions: ["Machine wash 30C", "Air dry"]
     };
     variants = [
-      { variant_sku: `SKU-${pid}-A`, attributes: { color: color, size: size }, price_delta: randInt(0, 600), available: nextRand() < 0.82 },
-      { variant_sku: `SKU-${pid}-B`, attributes: { color: "Black", size: "L" }, price_delta: randInt(0, 800), available: nextRand() < 0.75 }
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-A`, attributes: { color: color, size: size }, price_delta: randInt(0, 600), available: nextRand() < 0.82 },
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-B`, attributes: { color: "Black", size: "L" }, price_delta: randInt(0, 800), available: nextRand() < 0.75 }
     ];
   } else if (cat.slug === "footwear") {
     title = `Nomad Active Footwear #${pid}`;
-    basePrice = randInt(4500, 19000);
     tags = ["shoes", "sneakers", "comfort"];
     specs = {
       brand: pick(["Nomad", "AtlasRun", "Kinetix"]),
@@ -459,12 +468,11 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
       care_instructions: ["Spot clean only"]
     };
     variants = [
-      { variant_sku: `SKU-${pid}-A`, attributes: { color: pick(colors), size: pick(sizesShoe) }, price_delta: 0, available: nextRand() < 0.85 },
-      { variant_sku: `SKU-${pid}-B`, attributes: { color: "Black", size: "42" }, price_delta: randInt(0, 700), available: nextRand() < 0.65 }
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-A`, attributes: { color: pick(colors), size: pick(sizesShoe) }, price_delta: 0, available: nextRand() < 0.85 },
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-B`, attributes: { color: "Black", size: "42" }, price_delta: randInt(0, 700), available: nextRand() < 0.65 }
     ];
   } else if (cat.slug === "technical-books") {
     title = `Systems & Data Engineering Vol. ${pid}`;
-    basePrice = randInt(2500, 9000);
     tags = ["book", "engineering", pick(["databases", "algorithms", "cloud", "nosql"])];
     specs = {
       isbn: `978-1-${String(100000 + pid).slice(-6)}-0`,
@@ -476,11 +484,10 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
       topics: pick([["Databases", "Indexing"], ["Distributed Systems", "Consensus"], ["Data Modeling", "NoSQL"]])
     };
     variants = [
-      { variant_sku: `SKU-${pid}-PB`, attributes: { edition: "Paperback" }, price_delta: 0, available: true }
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-PB`, attributes: { edition: "Paperback" }, price_delta: 0, available: true }
     ];
   } else {
     title = `Oran Home Appliance #${pid}`;
-    basePrice = randInt(6000, 55000);
     tags = ["home", "kitchen", "appliance"];
     specs = {
       brand: pick(["OranBrew", "PureAir", "MaghrebHome"]),
@@ -490,13 +497,13 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
       warranty_months: pick([12, 24])
     };
     variants = [
-      { variant_sku: `SKU-${pid}-A`, attributes: { color: pick(["Brushed Steel", "Matte White", "Black"]) }, price_delta: 0, available: true }
+      { variant_sku: `SKU-${String(pid).padStart(7, "0")}-A`, attributes: { color: pick(["Brushed Steel", "Matte White", "Black"]) }, price_delta: 0, available: true }
     ];
   }
 
   productBatch.push({
     pg_product_id: pid,
-    sku: `SKU-GEN-${String(pid).padStart(5, "0")}`,
+    sku: `SKU-${String(pid).padStart(7, "0")}`,
     title: title,
     category: cat,
     seller: sellerObj,
@@ -505,7 +512,7 @@ for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
     specs: specs,
     variants: variants,
     rating_summary: buildRatingSummary(pid, Math.round((3.5 + nextRand() * 1.5) * 100) / 100),
-    is_active: nextRand() < 0.96,
+    is_active: isActive,
     created_at: new Date(baseTime + randInt(0, 500) * 86400000)
   });
 

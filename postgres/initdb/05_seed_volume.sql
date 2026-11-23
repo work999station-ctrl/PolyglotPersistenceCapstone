@@ -113,16 +113,16 @@ SELECT
         LPAD(((i * 89) % 48000 + 1000)::text, 5, '0'),
         'DZ'
     )::address_t AS shipping_address,
-    (ARRAY[
-        ARRAY['standard']::text[],
-        ARRAY['express']::text[],
-        ARRAY['express', 'gift']::text[],
-        ARRAY['fragile']::text[],
-        ARRAY['express', 'fragile', 'priority']::text[]
-    ])[(i % 5) + 1] AS flags,
+    CASE (i % 5)
+        WHEN 0 THEN ARRAY['standard']::text[]
+        WHEN 1 THEN ARRAY['express']::text[]
+        WHEN 2 THEN ARRAY['express', 'gift']::text[]
+        WHEN 3 THEN ARRAY['fragile']::text[]
+        ELSE        ARRAY['express', 'fragile', 'priority']::text[]
+    END AS flags,
     (800.00 + ((i * 43) % 45000) + ((i % 99) * 0.75))::numeric(12,2) AS total_amount,
     NOW() - (((i % 730) || ' days')::interval) - (((i % 86400) || ' seconds')::interval) AS placed_at
-FROM generate_series(4, 200000) AS i;
+FROM generate_series(3, 200000) AS i;
 
 -- ----------------------------------------------------------------------------
 -- 6. Scale Order Items (480,000 Line Items linking orders and products)
@@ -136,7 +136,7 @@ SELECT
     (((i * 3 + 1) % 25000) + 1) AS product_id,
     ((i % 4) + 1) AS quantity,
     (650.00 + ((i * 17) % 25000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i;
+FROM generate_series(3, 200000) AS i;
 
 -- Item 2: 80% of orders have a 2nd item (160,000 items)
 INSERT INTO order_items (order_id, product_id, quantity, unit_price_at_purchase)
@@ -145,7 +145,7 @@ SELECT
     (((i * 3 + 2) % 25000) + 1) AS product_id,
     ((i % 3) + 1) AS quantity,
     (420.00 + ((i * 29) % 18000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i
+FROM generate_series(3, 200000) AS i
 WHERE (i % 10) < 8;
 
 -- Item 3: 40% of orders have a 3rd item (80,000 items)
@@ -155,7 +155,7 @@ SELECT
     (((i * 3 + 3) % 25000) + 1) AS product_id,
     1 AS quantity,
     (1150.00 + ((i * 13) % 35000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i
+FROM generate_series(3, 200000) AS i
 WHERE (i % 10) < 4;
 
 -- Item 4: 20% of orders have a 4th item (40,000 items)
@@ -165,7 +165,7 @@ SELECT
     (((i * 3 + 4) % 25000) + 1) AS product_id,
     2 AS quantity,
     (850.00 + ((i * 31) % 12000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i
+FROM generate_series(3, 200000) AS i
 WHERE (i % 10) < 2;
 
 -- ----------------------------------------------------------------------------
@@ -178,7 +178,7 @@ SELECT
     (800.00 + ((i * 43) % 45000) + ((i % 99) * 0.75))::numeric(12,2) AS amount,
     (ARRAY['captured', 'captured', 'captured', 'authorized', 'failed'])[(i % 5) + 1] AS payment_status,
     NOW() - (((i % 730) || ' days')::interval) AS paid_at
-FROM generate_series(4, 200000) AS i;
+FROM generate_series(3, 200000) AS i;
 
 -- ----------------------------------------------------------------------------
 -- 8. Refresh Analytics Materialized View & Update Planner Statistics
