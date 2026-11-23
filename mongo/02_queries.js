@@ -8,7 +8,7 @@
 
 const dbCatalog = db.getSiblingDB("souktech_catalog");
 
-print("\n=== Q1: Nested Polymorphic Specs — Active Laptops with >= 16GB RAM & NVMe ===");
+print("\n=== Q1: Nested Polymorphic Specs - Active Laptops with >= 16GB RAM & NVMe ===");
 printjson(
   dbCatalog.catalog_products
     .find(
@@ -34,7 +34,7 @@ printjson(
     .toArray()
 );
 
-print("\n=== Q2: Embedded Array ($elemMatch) — Available Black Variants (Size L or 42, delta <= 500) ===");
+print("\n=== Q2: Embedded Array ($elemMatch) - Available Black Variants (Size L or 42, delta <= 500) ===");
 printjson(
   dbCatalog.catalog_products
     .find(
@@ -63,7 +63,7 @@ printjson(
     .toArray()
 );
 
-print("\n=== Q3: Array ($all) + Rating Filter — Top Rated Wireless & Bluetooth Gear ===");
+print("\n=== Q3: Array ($all) + Rating Filter - Top Rated Wireless & Bluetooth Gear ===");
 printjson(
   dbCatalog.catalog_products
     .find(
@@ -86,7 +86,7 @@ printjson(
     .toArray()
 );
 
-print("\n=== Q4: Aggregation Pipeline — Catalog Pricing & Rating Summary per Category ===");
+print("\n=== Q4: Aggregation Pipeline - Catalog Pricing & Rating Summary per Category ===");
 printjson(
   dbCatalog.catalog_products.aggregate([
     { $match: { is_active: true } },
@@ -115,7 +115,7 @@ printjson(
   ]).toArray()
 );
 
-print("\n=== Q5: Aggregation Pipeline ($unwind) — Top Praised Features in Verified Reviews ===");
+print("\n=== Q5: Aggregation Pipeline ($unwind) - Top Praised Features in Verified Reviews ===");
 printjson(
   dbCatalog.product_reviews.aggregate([
     { $match: { verified_purchase: true, rating: { $gte: 4 } } },
@@ -140,7 +140,7 @@ printjson(
   ]).toArray()
 );
 
-print("\n=== Q6: Aggregation Pipeline ($lookup) — Most-Reviewed Products with Verified Rating Breakdown ===");
+print("\n=== Q6: Aggregation Pipeline ($lookup) - Most-Reviewed Products with Verified Rating Breakdown ===");
 printjson(
   dbCatalog.catalog_products.aggregate([
     { $match: { "rating_summary.count": { $gte: 5 } } },
@@ -169,4 +169,23 @@ printjson(
     }
   ]).toArray()
 );
+
+print("\n=== Index Verification: Q1 Nested Spec Query Explain Stats ===");
+const q1Explain = dbCatalog.catalog_products.find({
+  is_active: true,
+  "category.slug": "laptops",
+  "specs.ram_gb": { $gte: 16 },
+  "specs.storage.type": "NVMe"
+}).explain("executionStats");
+printjson({
+  winningPlanStage: q1Explain.queryPlanner.winningPlan.stage,
+  inputStage: q1Explain.queryPlanner.winningPlan.inputStage
+    ? q1Explain.queryPlanner.winningPlan.inputStage.stage
+    : null,
+  executionTimeMillis: q1Explain.executionStats.executionTimeMillis,
+  nReturned: q1Explain.executionStats.nReturned,
+  totalKeysExamined: q1Explain.executionStats.totalKeysExamined,
+  totalDocsExamined: q1Explain.executionStats.totalDocsExamined
+});
+
 
