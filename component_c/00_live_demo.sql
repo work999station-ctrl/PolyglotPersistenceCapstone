@@ -1,9 +1,9 @@
 -- ============================================================================
 -- Polyglot Persistence Capstone — E-Commerce Marketplace (SoukTech)
--- Component C: 15-Second Live Defense Demo Script
+-- Component C: All-in-One Live Defense Demo Script
 -- ============================================================================
 -- Designed for the oral examination & live demo with the professor.
--- Run in psql: \i component_c/00_live_demo.sql
+-- Usage: docker exec -i advdb-postgres psql -U student -d advdb < component_c/00_live_demo.sql
 -- ============================================================================
 
 \timing on
@@ -15,33 +15,28 @@
 
 -- 1. Verify Dataset Size
 \echo '\n>>> Step 1: Verifying Realistic Volume (Grading Requirement)...'
-SELECT
-    'orders' AS table_name, count(*) AS row_count FROM orders
+SELECT 'orders' AS table_name, count(*) AS row_count FROM orders
 UNION ALL
-SELECT
-    'order_items', count(*) FROM order_items
+SELECT 'order_items', count(*) FROM order_items
 UNION ALL
-SELECT
-    'products', count(*) FROM products
+SELECT 'products', count(*) FROM products
 UNION ALL
-SELECT
-    'customers', count(*) FROM customers;
+SELECT 'customers', count(*) FROM customers;
 
 -- 2. Clean Slate: Drop Tuning Indexes (if already created)
 \echo '\n>>> Step 2: Ensuring Clean Baseline (Dropping secondary tuning indexes)...'
 DROP INDEX IF EXISTS idx_orders_customer_placed;
-DROP INDEX IF EXISTS idx_products_tags_gin;
+DROP INDEX IF EXISTS idx_orders_flags_gin;
 DROP INDEX IF EXISTS idx_products_seller_id;
 DROP INDEX IF EXISTS idx_order_items_product_id;
-DROP INDEX IF EXISTS idx_orders_placed_status;
 ANALYZE orders;
 ANALYZE products;
 ANALYZE order_items;
 
--- 3. Query 1: Unindexed vs Indexed
+-- 3. Query 1: Unindexed vs Indexed (Composite B-Tree)
 \echo '\n======================================================================'
-\echo '>>> DEMO 1: Query 1 (Customer Order History)'
-\echo '>>> BEFORE TUNING: Parallel Sequential Scan over 200,000 orders...'
+\echo '>>> DEMO 1: Query 1 (Customer Order History on 800,000 orders)'
+\echo '>>> BEFORE TUNING: Parallel Sequential Scan...'
 \echo '======================================================================'
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT order_id, customer_id, status, placed_at, total_amount
@@ -52,10 +47,10 @@ WHERE customer_id = 4287
 ORDER BY placed_at DESC;
 
 \echo '\n>>> APPLYING COMPOSITE B-TREE: idx_orders_customer_placed...'
-CREATE INDEX idx_orders_customer_placed ON orders (customer_id, placed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_placed ON orders (customer_id, placed_at DESC);
 ANALYZE orders;
 
-\echo '\n>>> AFTER TUNING: Direct B-Tree Index Scan (Zero Sort Node)...'
+\echo '\n>>> AFTER TUNING: Bitmap Index Scan on idx_orders_customer_placed...'
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT order_id, customer_id, status, placed_at, total_amount
 FROM orders
@@ -64,34 +59,36 @@ WHERE customer_id = 4287
   AND placed_at >= NOW() - INTERVAL '180 days'
 ORDER BY placed_at DESC;
 
--- 4. Query 2: Array Containment (GIN Index)
+-- 4. Query 2: Array Containment on 800,000 Orders (Mandatory GIN Index)
 \echo '\n======================================================================'
-\echo '>>> DEMO 2: Query 2 (Array Search: tags @> ARRAY["gaming", "laptop"])'
-\echo '>>> BEFORE TUNING: Sequential Scan over 25,000 products evaluating @>...'
+\echo '>>> DEMO 2: Query 2 (Array Search: orders.flags @> ARRAY[priority, vip_insured])'
+\echo '>>> BEFORE TUNING: Parallel Sequential Scan over 800,000 orders...'
 \echo '======================================================================'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT product_id, sku, title, unit_price, stock_qty, tags
-FROM products
-WHERE is_active = TRUE
-  AND tags @> ARRAY['gaming', 'laptop']::TEXT[]
-ORDER BY unit_price ASC;
+SELECT order_id, customer_id, status, total_amount, flags, placed_at
+FROM orders
+WHERE flags @> ARRAY['priority', 'vip_insured']::TEXT[]
+  AND status IN ('paid', 'shipped')
+ORDER BY placed_at DESC
+LIMIT 50;
 
-\echo '\n>>> APPLYING INVERTED GIN INDEX: idx_products_tags_gin...'
-CREATE INDEX idx_products_tags_gin ON products USING gin (tags);
-ANALYZE products;
+\echo '\n>>> APPLYING INVERTED GIN INDEX: idx_orders_flags_gin...'
+CREATE INDEX IF NOT EXISTS idx_orders_flags_gin ON orders USING gin (flags);
+ANALYZE orders;
 
 \echo '\n>>> AFTER TUNING: Bitmap Index Scan on GIN Inverted Posting Lists...'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT product_id, sku, title, unit_price, stock_qty, tags
-FROM products
-WHERE is_active = TRUE
-  AND tags @> ARRAY['gaming', 'laptop']::TEXT[]
-ORDER BY unit_price ASC;
+SELECT order_id, customer_id, status, total_amount, flags, placed_at
+FROM orders
+WHERE flags @> ARRAY['priority', 'vip_insured']::TEXT[]
+  AND status IN ('paid', 'shipped')
+ORDER BY placed_at DESC
+LIMIT 50;
 
--- 5. Query 3: Multi-table High-Volume Joins
+-- 5. Query 3: Multi-table High-Volume Joins (1.44M items + 800k orders)
 \echo '\n======================================================================'
-\echo '>>> DEMO 3: Query 3 (Seller Revenue: Joining 480k items + 200k orders)'
-\echo '>>> BEFORE TUNING: Heavy Hash Joins & Parallel Seq Scans...'
+\echo '>>> DEMO 3: Query 3 (Seller Revenue: Joining 1.44M items + 800k orders)'
+\echo '>>> BEFORE TUNING: Parallel Seq Scans & Hash Joins...'
 \echo '======================================================================'
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT
@@ -109,11 +106,9 @@ WHERE p.seller_id = 42
 GROUP BY p.product_id, p.title, c.name
 ORDER BY gross_revenue DESC;
 
-\echo '\n>>> APPLYING FOREIGN KEY & RANGE INDEXES...'
-CREATE INDEX idx_products_seller_id     ON products (seller_id);
-CREATE INDEX idx_order_items_product_id ON order_items (product_id);
-CREATE INDEX idx_orders_placed_status   ON orders (placed_at, status);
-ANALYZE orders;
+\echo '\n>>> APPLYING FOREIGN KEY B-TREE INDEXES...'
+CREATE INDEX IF NOT EXISTS idx_products_seller_id     ON products (seller_id);
+CREATE INDEX IF NOT EXISTS idx_order_items_product_id ON order_items (product_id);
 ANALYZE order_items;
 ANALYZE products;
 

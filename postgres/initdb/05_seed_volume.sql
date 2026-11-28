@@ -6,9 +6,9 @@
 --   - 500 Sellers (Marketplace vendors)
 --   - 10,000 Customers
 --   - 25,000 Products with multi-tag arrays
---   - 200,000 Orders (Event Table) spread across 2 years
---   - 480,000 Order Items (Normalized line items)
---   - 200,000 Payments
+--   - 800,000 Orders (Main Event Table) spread across 2 years
+--   - 1,439,999 Order Items (Normalized line items)
+--   - 800,000 Payments
 -- ============================================================================
 
 \timing on
@@ -114,7 +114,7 @@ ON CONFLICT (product_id) DO NOTHING;
 SELECT setval(pg_get_serial_sequence('products', 'product_id'), (SELECT MAX(product_id) FROM products));
 
 -- ----------------------------------------------------------------------------
--- 5. Scale Orders (200,000 High-Volume Event Records spread across 730 days)
+-- 5. Scale Orders (800,000 High-Volume Event Records spread across 730 days)
 -- ----------------------------------------------------------------------------
 INSERT INTO orders (order_id, customer_id, status, shipping_address, flags, total_amount, placed_at)
 OVERRIDING SYSTEM VALUE
@@ -129,68 +129,60 @@ SELECT
         LPAD(((i * 89) % 48000 + 1000)::text, 5, '0'),
         'DZ'
     )::address_t AS shipping_address,
-    CASE (i % 5)
-        WHEN 0 THEN ARRAY['standard']::text[]
-        WHEN 1 THEN ARRAY['express']::text[]
-        WHEN 2 THEN ARRAY['express', 'gift']::text[]
-        WHEN 3 THEN ARRAY['fragile']::text[]
-        ELSE ARRAY['express', 'fragile', 'priority']::text[]
+    CASE
+        WHEN (i % 500) = 0 THEN ARRAY['express', 'vip_insured', 'priority']::text[]
+        WHEN (i % 5)   = 0 THEN ARRAY['standard']::text[]
+        WHEN (i % 5)   = 1 THEN ARRAY['express']::text[]
+        WHEN (i % 5)   = 2 THEN ARRAY['express', 'gift']::text[]
+        WHEN (i % 5)   = 3 THEN ARRAY['fragile']::text[]
+        ELSE                    ARRAY['standard', 'tracked']::text[]
     END AS flags,
     (800.00 + ((i * 43) % 45000) + ((i % 99) * 0.75))::numeric(12,2) AS total_amount,
     NOW() - (((i % 730) || ' days')::interval) - (((i % 86400) || ' seconds')::interval) AS placed_at
-FROM generate_series(4, 200000) AS i
+FROM generate_series(3, 800000) AS i
 ON CONFLICT (order_id) DO NOTHING;
 
 SELECT setval(pg_get_serial_sequence('orders', 'order_id'), (SELECT MAX(order_id) FROM orders));
 
 -- ----------------------------------------------------------------------------
--- 6. Scale Order Items (480,000 Line Items linking orders and products)
+-- 6. Scale Order Items (~1,440,000 Line Items linking orders and products)
 -- ----------------------------------------------------------------------------
--- Item 1: Every order has at least 1 item (200,000 items)
+-- Guaranteed unique (order_id, product_id) per order
+
+-- Item 1: Every order has at least 1 item (799,998 items)
 INSERT INTO order_items (order_id, product_id, quantity, unit_price_at_purchase)
 SELECT
     i AS order_id,
     (((i * 3 + 1) % 25000) + 1) AS product_id,
     ((i % 4) + 1) AS quantity,
     (650.00 + ((i * 17) % 25000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i
+FROM generate_series(3, 800000) AS i
 ON CONFLICT (order_id, product_id) DO NOTHING;
 
--- Item 2: 80% of orders have a 2nd item (160,000 items)
+-- Item 2: 60% of orders have a 2nd item (~480,000 items)
 INSERT INTO order_items (order_id, product_id, quantity, unit_price_at_purchase)
 SELECT
     i AS order_id,
     (((i * 3 + 2) % 25000) + 1) AS product_id,
     ((i % 3) + 1) AS quantity,
     (420.00 + ((i * 29) % 18000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i
-WHERE (i % 10) < 8
+FROM generate_series(3, 800000) AS i
+WHERE (i % 10) < 6
 ON CONFLICT (order_id, product_id) DO NOTHING;
 
--- Item 3: 40% of orders have a 3rd item (80,000 items)
+-- Item 3: 20% of orders have a 3rd item (~160,000 items)
 INSERT INTO order_items (order_id, product_id, quantity, unit_price_at_purchase)
 SELECT
     i AS order_id,
     (((i * 3 + 3) % 25000) + 1) AS product_id,
     1 AS quantity,
     (1150.00 + ((i * 13) % 35000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i
-WHERE (i % 10) < 4
-ON CONFLICT (order_id, product_id) DO NOTHING;
-
--- Item 4: 20% of orders have a 4th item (40,000 items)
-INSERT INTO order_items (order_id, product_id, quantity, unit_price_at_purchase)
-SELECT
-    i AS order_id,
-    (((i * 3 + 4) % 25000) + 1) AS product_id,
-    2 AS quantity,
-    (850.00 + ((i * 31) % 12000))::numeric(10,2) AS unit_price_at_purchase
-FROM generate_series(4, 200000) AS i
+FROM generate_series(3, 800000) AS i
 WHERE (i % 10) < 2
 ON CONFLICT (order_id, product_id) DO NOTHING;
 
 -- ----------------------------------------------------------------------------
--- 7. Scale Payments (200,000 records, 1-to-1 with orders)
+-- 7. Scale Payments (800,000 records, 1-to-1 with orders)
 -- ----------------------------------------------------------------------------
 INSERT INTO payments (order_id, payment_method, amount, payment_status, paid_at)
 SELECT
@@ -199,7 +191,7 @@ SELECT
     (800.00 + ((i * 43) % 45000) + ((i % 99) * 0.75))::numeric(12,2) AS amount,
     (ARRAY['captured', 'captured', 'captured', 'authorized', 'failed'])[(i % 5) + 1] AS payment_status,
     NOW() - (((i % 730) || ' days')::interval) AS paid_at
-FROM generate_series(4, 200000) AS i
+FROM generate_series(3, 800000) AS i
 ON CONFLICT (order_id) DO NOTHING;
 
 -- ----------------------------------------------------------------------------

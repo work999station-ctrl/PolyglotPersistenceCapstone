@@ -11,30 +11,27 @@
 \echo 'Target: orders(customer_id, placed_at DESC)'
 \echo 'Purpose: Eliminates Seq Scan and Sort by clustering customer order history'
 \echo '----------------------------------------------------------------------'
-CREATE INDEX idx_orders_customer_placed
+CREATE INDEX IF NOT EXISTS idx_orders_customer_placed
     ON orders (customer_id, placed_at DESC);
 
 \echo '----------------------------------------------------------------------'
 \echo 'Creating Index 2: Inverted GIN Index for Query 2 (Mandatory GIN)'
-\echo 'Target: products USING gin (tags)'
-\echo 'Purpose: Accelerates array containment queries (@>) via posting list intersections'
+\echo 'Target: orders USING gin (flags)'
+\echo 'Purpose: Accelerates array containment queries (@>) across 800k orders'
 \echo '----------------------------------------------------------------------'
-CREATE INDEX idx_products_tags_gin
-    ON products USING gin (tags);
+CREATE INDEX IF NOT EXISTS idx_orders_flags_gin
+    ON orders USING gin (flags);
 
 \echo '----------------------------------------------------------------------'
-\echo 'Creating Indexes 3, 4, 5: Foreign Key & Range B-Trees for Query 3'
-\echo 'Targets: products(seller_id), order_items(product_id), orders(placed_at, status)'
-\echo 'Purpose: Eliminates multi-table parallel seq scans and massive hash joins'
+\echo 'Creating Indexes 3 & 4: Foreign Key B-Trees for Query 3'
+\echo 'Targets: products(seller_id), order_items(product_id)'
+\echo 'Purpose: Eliminates full parallel seq scans on 1.44M order_items & products'
 \echo '----------------------------------------------------------------------'
-CREATE INDEX idx_products_seller_id
+CREATE INDEX IF NOT EXISTS idx_products_seller_id
     ON products (seller_id);
 
-CREATE INDEX idx_order_items_product_id
+CREATE INDEX IF NOT EXISTS idx_order_items_product_id
     ON order_items (product_id);
-
-CREATE INDEX idx_orders_placed_status
-    ON orders (placed_at, status);
 
 -- Update planner statistics with the new index distributions
 ANALYZE orders;

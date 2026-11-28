@@ -65,33 +65,33 @@ ALTER TABLE bench_orders_unindexed ADD PRIMARY KEY (order_id);
 CREATE TABLE bench_orders_indexed (LIKE orders INCLUDING DEFAULTS INCLUDING IDENTITY);
 ALTER TABLE bench_orders_indexed ADD PRIMARY KEY (order_id);
 CREATE INDEX bench_idx_orders_customer_placed ON bench_orders_indexed (customer_id, placed_at DESC);
-CREATE INDEX bench_idx_orders_placed_status   ON bench_orders_indexed (placed_at, status);
+CREATE INDEX bench_idx_orders_flags_gin       ON bench_orders_indexed USING gin (flags);
 
 \echo '----------------------------------------------------------------------'
-\echo 'Test A: Inserting 25,000 rows into UNINDEXED table (PK only)...'
+\echo 'Test A: Inserting 50,000 rows into UNINDEXED table (PK only)...'
 \echo '----------------------------------------------------------------------'
 INSERT INTO bench_orders_unindexed (customer_id, status, shipping_address, flags, total_amount, placed_at)
 SELECT
     ((i % 10000) + 1),
     'paid',
     ROW('100 Test St', 'Constantine', 'Constantine', '25000', 'DZ')::address_t,
-    ARRAY['standard']::text[],
+    CASE WHEN (i % 500) = 0 THEN ARRAY['express', 'vip_insured', 'priority']::text[] ELSE ARRAY['standard', 'tracked']::text[] END,
     1500.00,
     NOW() - ((i || ' seconds')::interval)
-FROM generate_series(1, 25000) AS i;
+FROM generate_series(1, 50000) AS i;
 
 \echo '----------------------------------------------------------------------'
-\echo 'Test B: Inserting 25,000 rows into FULLY INDEXED table (PK + 2 B-Trees)...'
+\echo 'Test B: Inserting 50,000 rows into FULLY INDEXED table (PK + B-Tree + GIN)...'
 \echo '----------------------------------------------------------------------'
 INSERT INTO bench_orders_indexed (customer_id, status, shipping_address, flags, total_amount, placed_at)
 SELECT
     ((i % 10000) + 1),
     'paid',
     ROW('100 Test St', 'Constantine', 'Constantine', '25000', 'DZ')::address_t,
-    ARRAY['standard']::text[],
+    CASE WHEN (i % 500) = 0 THEN ARRAY['express', 'vip_insured', 'priority']::text[] ELSE ARRAY['standard', 'tracked']::text[] END,
     1500.00,
     NOW() - ((i || ' seconds')::interval)
-FROM generate_series(1, 25000) AS i;
+FROM generate_series(1, 50000) AS i;
 
 -- Cleanup temporary benchmark tables
 DROP TABLE bench_orders_unindexed;

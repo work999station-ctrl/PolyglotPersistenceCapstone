@@ -4,10 +4,20 @@
 -- Step 1: Capture EXPLAIN (ANALYZE, BUFFERS) BEFORE Tuning (Unindexed)
 -- ============================================================================
 -- Run this script against the unindexed database with realistic volume loaded
--- (200k orders, 480k order items, 25k products, 10k customers).
+-- (800k orders, 1.44M order items, 25k products, 10k customers).
 --
 -- Make sure psql timing and verbose output are enabled:
 \timing on
+
+-- Ensure a clean unindexed baseline even if the benchmark suite is re-run
+DROP INDEX IF EXISTS
+    idx_orders_customer_placed,
+    idx_orders_flags_gin,
+    idx_products_seller_id,
+    idx_order_items_product_id;
+ANALYZE orders;
+ANALYZE order_items;
+ANALYZE products;
 
 -- Warm up cache slightly with a harmless query so timings reflect steady-state
 SELECT COUNT(*) FROM orders;
@@ -48,17 +58,16 @@ ORDER BY placed_at DESC;
 
 
 -- ----------------------------------------------------------------------------
--- QUERY 2: Product Multi-Tag Discovery via Array Containment (GIN Candidate)
+-- QUERY 2: High-Priority Insured Order Dispatch Filter (Array @> — GIN Candidate)
 -- ----------------------------------------------------------------------------
 -- Business Context:
---   Catalog search filter. A shopper searches for active products tagged with
---   both 'gaming' AND 'laptop' simultaneously (array containment operator @>).
+--   Fulfillment operations desk retrieves orders flagged with BOTH 'priority'
+--   AND 'vip_insured' (0.2% of 800,000 orders) sorted newest first.
 --
 -- Unindexed Baseline Expectation:
---   - No index on the array column products(tags).
---   - Postgres must perform a Sequential Scan over all 25,000 product rows.
---   - Evaluates the @> array containment predicate tuple by tuple.
---   - Significant CPU overhead and buffer reading.
+--   - No GIN index on the array column orders(flags).
+--   - Postgres must scan all 800,000 rows in orders evaluating array containment
+--     (@>) tuple by tuple.
 -- ----------------------------------------------------------------------------
 
 \echo '======================================================================'
@@ -67,16 +76,17 @@ ORDER BY placed_at DESC;
 
 EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS)
 SELECT
-    product_id,
-    sku,
-    title,
-    unit_price,
-    stock_qty,
-    tags
-FROM products
-WHERE is_active = TRUE
-  AND tags @> ARRAY['gaming', 'laptop']::TEXT[]
-ORDER BY unit_price ASC;
+    order_id,
+    customer_id,
+    status,
+    total_amount,
+    flags,
+    placed_at
+FROM orders
+WHERE flags @> ARRAY['priority', 'vip_insured']::TEXT[]
+  AND status IN ('paid', 'shipped')
+ORDER BY placed_at DESC
+LIMIT 50;
 
 
 -- ----------------------------------------------------------------------------

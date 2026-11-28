@@ -40,11 +40,6 @@ GRANT SELECT ON
     mv_daily_category_sales
 TO app_read;
 
-GRANT EXECUTE ON FUNCTION
-    fn_calculate_order_total(BIGINT),
-    fn_customer_lifetime_spend(INT)
-TO app_read;
-
 -- app_write: Application checkout & customer self-service (subject to RLS on orders)
 GRANT SELECT ON
     categories,

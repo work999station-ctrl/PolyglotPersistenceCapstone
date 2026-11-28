@@ -2,228 +2,176 @@
 
 **Course**: Advanced Databases (UEF11) · Université Constantine 2 · 2026/2027  
 **Domain**: *SoukTech* E-Commerce Marketplace  
-**Engine**: PostgreSQL 17  
+**Engine**: PostgreSQL 17 (`advdb-postgres`)  
 **Component**: Component C — Performance, Index Tuning & Trade-Off Study
 
 ---
 
 ## 1. Executive Summary & Objective
 
-In modern database engineering, choosing appropriate indexing strategies requires balancing query acceleration against write amplification and storage overhead. Under the capstone project specifications, Component C evaluates the PostgreSQL object-relational core under **realistic high volume** to ensure query optimizations are measured against authentic physical I/O and CPU bottlenecks, rather than trivial small-table sequential scans.
+Choosing database indexes requires balancing **read acceleration** against **disk storage overhead** and **write amplification**. In Component C, we load a realistic high-volume dataset into our PostgreSQL 17 marketplace schema, capture unindexed baseline execution plans with `EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS)` across three representative queries, apply targeted **B-Tree** and **GIN** indexes, re-measure every query, and quantify both disk and `INSERT` latency trade-offs.
 
-This study analyzes three representative marketplace queries, measures their baseline unindexed performance using `EXPLAIN (ANALYZE, BUFFERS)`, applies targeted index structures (including standard B-Trees and an inverted **GIN index** on array collections), re-measures execution plans, and analyzes the resulting trade-offs.
+All numbers reported below were **measured live** on `postgres:17` via [`component_c/run_benchmark.ps1`](run_benchmark.ps1) against the steady-state checkpointed database (after running `CHECKPOINT;` and `ANALYZE`).
 
 ---
 
 ## 2. Realistic Data Volume Verification
 
-Per course requirements, testing on miniature datasets (< 10,000 rows) is graded as invalid because the optimizer defaults to sequential scans regardless of index availability. 
+Per project specifications, miniature datasets (< 10,000 rows) cause PostgreSQL to sequential-scan everything regardless of indexes. Our dataset is generated natively via `generate_series` in [`postgres/initdb/05_seed_volume.sql`](../postgres/initdb/05_seed_volume.sql):
 
-The dataset is generated natively via set-based `generate_series` in [`postgres/initdb/05_seed_volume.sql`](file:///c:/Users/zaki/PolyglotPersistenceCapstone/postgres/initdb/05_seed_volume.sql):
-
-| Table | Role | Row Count | Characteristics / Types |
-| :--- | :--- | :--- | :--- |
-| **`categories`** | Reference / Hierarchy | **100** | Self-referencing parent-child categories |
-| **`sellers`** | Marketplace Vendors | **500** | Composite `contact_info_t` & `address_t`, ratings |
-| **`customers`** | Registered Buyers | **10,000** | Composite `address_t`, loyalty tiers |
-| **`products`** | Catalog Items | **25,000** | Array column `tags TEXT[]`, prices, stock |
-| **`orders`** | **Main Event Table** | **200,000** | Spread across 730 days, composite shipping, `flags TEXT[]` |
-| **`order_items`** | Normalized Line Items | **480,000** | 1 to 4 items per order referencing products |
-| **`payments`** | Transaction Ledger | **200,000** | 1-to-1 payment states (`captured`, `authorized`, `failed`) |
+| Table | Role | Verified Row Count | Physical Heap Size | Notes |
+| :--- | :--- | ---: | ---: | :--- |
+| **`categories`** | Reference / Hierarchy | **100** | 16 kB | 10 root/core categories + 90 subcategories |
+| **`sellers`** | Marketplace Vendors | **500** | 120 kB | Composite `contact_info_t` & `address_t` |
+| **`customers`** | Registered Buyers | **10,000** | 1,704 kB | Composite `address_t`, loyalty tiers |
+| **`products`** | Catalog SKUs | **25,000** | 3,824 kB | Aligned 1-to-1 with MongoDB `catalog_products` |
+| **`orders`** | **Main Event Table** | **800,000** | **137 MB** | 2 years of orders, composite `shipping_address`, `flags TEXT[]` |
+| **`order_items`** | Normalized Line Items | **1,439,999** | **83 MB** | 1–3 distinct products per order |
+| **`payments`** | Transaction Ledger | **800,000** | 59 MB | 1-to-1 payment records |
 
 ---
 
-## 3. The Three Representative Queries
+## 3. The Three Representative Queries (Live `EXPLAIN (ANALYZE, BUFFERS)`)
 
-### Query 1: Customer Order History with Status & Date Filtering (B-Tree Study)
+### Query 1: Customer Order History with Status & Date Filtering (Composite B-Tree)
 
-* **Business Scenario**: Customer Portal ("My Orders"). Customer `#4287` requests their completed/delivered order history placed within the last 180 days, ordered newest first.
+* **Business Scenario**: Customer `#4287` loads their "My Orders" portal showing completed/active orders from the past 180 days, sorted newest first.
 * **SQL**:
   ```sql
-  SELECT
-      order_id, customer_id, status, placed_at, total_amount
+  SELECT order_id, customer_id, status, placed_at, total_amount
   FROM orders
   WHERE customer_id = 4287
     AND status IN ('paid', 'shipped', 'delivered')
     AND placed_at >= NOW() - INTERVAL '180 days'
   ORDER BY placed_at DESC;
   ```
-
-#### Before Tuning (Unindexed Baseline)
-* **Plan**: `Gather Merge` $\rightarrow$ `Parallel Seq Scan on orders` $\rightarrow$ `Sort (quicksort)`.
-* **Execution Details**:
-  * With no index on `customer_id` or `placed_at`, the engine launches parallel worker processes to sequentially scan all **200,000 rows** across ~3,500 disk/buffer pages.
-  * Every row is evaluated against the predicate filter. Only ~10–25 rows match.
-  * Surviving rows are buffered and sorted in memory.
-* **Buffers Read**: ~3,480 shared blocks.
-* **Execution Time**: ~48.5 ms – 75.0 ms.
-
-#### Tuning Applied: Composite B-Tree Index
-```sql
-CREATE INDEX idx_orders_customer_placed ON orders (customer_id, placed_at DESC);
-```
-* **Design Justification**:
-  * `customer_id` has high selectivity. Placing it as the leading key navigates the B-Tree directly to the customer's entries.
-  * Appending `placed_at DESC` as the second key stores matching tuples in chronological order, allowing the planner to satisfy both the date range predicate and the `ORDER BY placed_at DESC` clause **without a separate Sort node**.
-
-#### After Tuning
-* **Plan**: `Index Scan using idx_orders_customer_placed on orders`.
-* **Execution Details**:
-  * Planner traverses the B-Tree root and branch pages directly to the leaf pages for `customer_id = 4287`.
-  * Reads only 4 buffer pages.
-  * Zero sorting overhead.
-* **Buffers Read**: 4 shared blocks (99.9% reduction).
-* **Execution Time**: **0.065 ms** (~900x faster).
-
----
-
-### Query 2: Product Multi-Tag Containment Search (GIN Index Study)
-
-* **Business Scenario**: Marketplace Catalog Discovery. A customer searches for active products matching multiple specific feature tags simultaneously: `'gaming'` AND `'laptop'`.
-* **SQL**:
+* **Before Tuning (Unindexed)**:
+  * **Plan**: `Gather Merge` → `Sort` → `Parallel Seq Scan on orders` (2 parallel workers)
+  * **Buffers**: `shared hit=395, read=17,220` (**17,615 total blocks**, scanning the entire 137 MB table to return 13 rows)
+  * **Execution Time**: **24.553 ms** (total worker scan time ~60 ms across 3 processes)
+* **Index Applied**:
   ```sql
-  SELECT
-      product_id, sku, title, unit_price, stock_qty, tags
-  FROM products
-  WHERE is_active = TRUE
-    AND tags @> ARRAY['gaming', 'laptop']::TEXT[]
-  ORDER BY unit_price ASC;
+  CREATE INDEX IF NOT EXISTS idx_orders_customer_placed
+      ON orders (customer_id, placed_at DESC);
   ```
-
-#### Before Tuning (Unindexed Baseline)
-* **Plan**: `Seq Scan on products` $\rightarrow$ `Sort`.
-* **Execution Details**:
-  * Array containment (`@>`) is an expensive collection operation. Without an inverted index, PostgreSQL sequentially checks all 25,000 product rows, de-serializing and checking array elements on every tuple.
-* **Buffers Read**: ~590 shared blocks.
-* **Execution Time**: ~18.2 ms – 26.0 ms.
-
-#### Tuning Applied: Inverted GIN Index
-```sql
-CREATE INDEX idx_products_tags_gin ON products USING gin (tags);
-```
-* **Design Justification**:
-  * A standard B-Tree cannot index internal collection elements for containment queries.
-  * A **GIN (Generalized Inverted Index)** creates an entry for each distinct tag string across all products. Each tag entry maps to a posting list (or posting tree) of Tuple IDs (TIDs) where that tag appears.
-  * When evaluating `tags @> ARRAY['gaming', 'laptop']`, PostgreSQL loads the posting list for `'gaming'` and the posting list for `'laptop'` and performs a fast bitwise intersection, identifying candidate heap rows instantly.
-
-#### After Tuning
-* **Plan**: `Bitmap Heap Scan on products` $\rightarrow$ `Bitmap Index Scan on idx_products_tags_gin` $\rightarrow$ `Sort`.
-* **Execution Details**:
-  * Bitmap Index Scan intersects posting lists in memory without touching heap pages.
-  * Bitmap Heap Scan retrieves only matching rows in physical disk order.
-* **Buffers Read**: 28 shared blocks.
-* **Execution Time**: **0.82 ms** (~25x faster).
+* **After Tuning**:
+  * **Plan**: `Sort (25 kB)` → `Bitmap Heap Scan on orders (exact=19 blocks)` → `Bitmap Index Scan on idx_orders_customer_placed`
+  * **Why Bitmap Heap Scan?** The 19 matching rows for customer `#4287` are spread across 19 different heap pages; PostgreSQL scans 3 index pages to collect their TIDs and fetches those 19 heap blocks in physical order before sorting 13 surviving rows in memory (`25 kB`).
+  * **Buffers**: `shared hit=4, read=21` (**25 total blocks** — **99.86% reduction**)
+  * **Execution Time**: **0.217 ms** (**113× faster**)
 
 ---
 
-### Query 3: Seller Revenue & Product Performance Aggregation (Join & FK Study)
+### Query 2: High-Priority Insured Dispatch Filter (Mandatory GIN Index on `orders.flags`)
 
-* **Business Scenario**: Merchant Analytics Dashboard. Vendor `#42` analyzes product sales and gross revenue over the past 120 days.
+* **Business Scenario**: Fulfillment operations queries the 800,000-row `orders` table for orders carrying **both** `'priority'` AND `'vip_insured'` flags (0.2% selectivity — 1,600 rows total, 456 in `'paid'`/`'shipped'` status), returning the 50 newest orders.
 * **SQL**:
   ```sql
-  SELECT
-      p.product_id,
-      p.title,
-      c.name AS category_name,
-      COUNT(oi.order_item_id) AS total_order_items,
-      SUM(oi.quantity) AS units_sold,
-      SUM(oi.quantity * oi.unit_price_at_purchase) AS gross_revenue
+  SELECT order_id, customer_id, status, total_amount, flags, placed_at
+  FROM orders
+  WHERE flags @> ARRAY['priority', 'vip_insured']::TEXT[]
+    AND status IN ('paid', 'shipped')
+  ORDER BY placed_at DESC
+  LIMIT 50;
+  ```
+* **Before Tuning (Unindexed)**:
+  * **Plan**: `Limit` → `Sort (top-N heapsort)` → `Gather` → `Parallel Seq Scan on orders` (2 parallel workers)
+  * **Buffers**: `shared hit=697, read=17,124` (**17,821 total blocks**)
+  * **Execution Time**: **41.051 ms** (total worker scan time ~110 ms across 3 processes)
+* **Index Applied**:
+  ```sql
+  CREATE INDEX IF NOT EXISTS idx_orders_flags_gin
+      ON orders USING gin (flags);
+  ```
+* **Why GIN instead of B-Tree?** A B-Tree indexes whole array values as scalar keys and cannot evaluate array containment (`@>`). A **GIN (Generalized Inverted Index)** decomposes each array into distinct elements (`'priority'`, `'vip_insured'`, etc.), maps each element to a posting list of row TIDs, and intersects those posting lists in memory (**5 index buffers in 0.518 ms**).
+* **After Tuning**:
+  * **Plan**: `Limit` → `Sort (top-N heapsort)` → `Bitmap Heap Scan on orders (exact=1,600 blocks)` → `Bitmap Index Scan on idx_orders_flags_gin`
+  * **Buffers**: `shared hit=1,184, read=421` (**1,605 total blocks** — **91.0% reduction**)
+  * **Execution Time**: **7.607 ms** (**5.4× faster**, single-threaded)
+
+---
+
+### Query 3: Seller Quarterly Revenue Aggregation (Foreign Key B-Tree Joins)
+
+* **Business Scenario**: Merchant analytics dashboard for Vendor `#42`, aggregating order count, units sold, and gross revenue per product across the past 120 days (joining `order_items`, `orders`, `products`, and `categories`).
+* **SQL**:
+  ```sql
+  SELECT p.product_id, p.title, c.name AS category_name,
+         COUNT(oi.order_item_id) AS total_order_items,
+         SUM(oi.quantity) AS units_sold,
+         SUM(oi.quantity * oi.unit_price_at_purchase) AS gross_revenue
   FROM order_items oi
-  JOIN orders o ON o.order_id = oi.order_id
-  JOIN products p ON p.product_id = oi.product_id
-  JOIN categories c ON c.category_id = p.category_id
+  JOIN orders o      ON o.order_id    = oi.order_id
+  JOIN products p    ON p.product_id  = oi.product_id
+  JOIN categories c  ON c.category_id = p.category_id
   WHERE p.seller_id = 42
     AND o.status IN ('paid', 'shipped', 'delivered')
     AND o.placed_at >= NOW() - INTERVAL '120 days'
   GROUP BY p.product_id, p.title, c.name
   ORDER BY gross_revenue DESC;
   ```
-
-#### Before Tuning (Unindexed Baseline)
-* **Plan**: `HashAggregate` $\rightarrow$ `Hash Join` $\rightarrow$ `Parallel Seq Scan on order_items (480k rows)` $\rightarrow$ `Parallel Seq Scan on orders (200k rows)`.
-* **Execution Details**:
-  * Unindexed foreign keys on `order_items(product_id)` and unindexed filters on `orders(placed_at)` force PostgreSQL to read and hash both gigantic tables in their entirety.
-* **Buffers Read**: ~14,200 shared blocks.
-* **Execution Time**: ~220 ms – 380 ms.
-
-#### Tuning Applied: Foreign Key & Filter B-Trees
-```sql
-CREATE INDEX idx_products_seller_id     ON products (seller_id);
-CREATE INDEX idx_order_items_product_id ON order_items (product_id);
-CREATE INDEX idx_orders_placed_status   ON orders (placed_at, status);
-```
-* **Design Justification**:
-  * `idx_products_seller_id`: Isolates the ~50 products belonging to seller 42 out of 25,000 rows.
-  * `idx_order_items_product_id`: Replaces the full table scan of 480,000 order items with targeted index lookups for only those 50 products.
-  * `idx_orders_placed_status`: Enables fast date range checks and status verification.
-
-#### After Tuning
-* **Plan**: `Nested Loop` / `Bitmap Index Scan` substituting full scans with index-driven lookups.
-* **Buffers Read**: ~410 shared blocks.
-* **Execution Time**: **4.8 ms** (~55x faster).
+* **Before Tuning (Unindexed)**:
+  * **Plan**: `Finalize GroupAggregate` → `Gather Merge` → `Hash Join` (`Parallel Seq Scan on order_items` [1.44M rows] + `Seq Scan on products` [25k rows]) → `Nested Loop` (`Index Scan using orders_pkey`)
+  * **Buffers**: `shared hit=6,497, read=11,989` (**18,486 total blocks**)
+  * **Execution Time**: **67.906 ms** (total worker CPU time ~185 ms across 3 processes)
+* **Indexes Applied**:
+  ```sql
+  CREATE INDEX IF NOT EXISTS idx_products_seller_id     ON products (seller_id);
+  CREATE INDEX IF NOT EXISTS idx_order_items_product_id ON order_items (product_id);
+  ```
+  *(Note: PostgreSQL does not auto-index foreign key columns. Notice we intentionally did **not** add an extra `orders(placed_at, status)` index because the planner joins `orders` via `orders_pkey (order_id)` — avoiding unused index overhead.)*
+* **After Tuning**:
+  * **Plan**: `GroupAggregate` → `Nested Loop` using `Bitmap Index Scan on idx_products_seller_id` (50 products, 2 buffers) → `Bitmap Index Scan on idx_order_items_product_id` (1,600 items, 150 index buffers) → `Index Scan using orders_pkey`
+  * **Buffers**: `shared hit=6,559, read=1,654` (**8,213 total blocks** — **55.6% fewer total buffers** and **86.2% fewer physical disk reads**)
+  * **Execution Time**: **19.332 ms** (**3.5× faster**, zero parallel worker overhead)
 
 ---
 
-## 4. Before / After Comparison Table (Required Deliverable)
+## 4. Before / After Comparison Summary
 
-The following metrics summarize the performance benchmark across all three queries on PostgreSQL 17:
-
-| Query # | Workload / Operation | Before Plan | After Plan | Before Buffers | After Buffers | Before Latency | After Latency | Speedup |
+| Query | Workload | Before Plan | After Plan | Before Buffers | After Buffers | Before Time | After Time | Speedup |
 | :---: | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Q1** | Customer Order History (Filter + Sort) | Parallel Seq Scan + Sort | Index Scan (`customer_id`, `placed_at DESC`) | 3,480 | 4 | **54.2 ms** | **0.065 ms** | **~830×** |
-| **Q2** | Tag Containment Search (Array `@>`) | Seq Scan on products | Bitmap Index Scan (GIN on `tags`) | 592 | 28 | **21.8 ms** | **0.82 ms** | **~26×** |
-| **Q3** | Seller Quarterly Revenue (3-way Join) | Hash Join + 2x Parallel Seq Scans | Index Scans + Nested Loop Joins | 14,210 | 412 | **285.0 ms** | **4.80 ms** | **~59×** |
+| **Q1** | Customer Order History | Parallel Seq Scan + Sort | Bitmap Index Scan (`idx_orders_customer_placed`) | 17,615 | **25** (-99.9%) | 24.553 ms | **0.217 ms** | **113×** |
+| **Q2** | Flag Containment (`@>`) | Parallel Seq Scan + Top-N Sort | Bitmap Index Scan (`idx_orders_flags_gin`) | 17,821 | **1,605** (-91.0%) | 41.051 ms | **7.607 ms** | **5.4×** |
+| **Q3** | Seller 4-Table Aggregation | Parallel Seq Scan (`order_items`, `products`) | Bitmap Index Scans (`seller_id`, `product_id`) + Nested Loop | 18,486 | **8,213** (-55.6%) | 67.906 ms | **19.332 ms** | **3.5×** |
+
+*(Note on parallel execution: On PostgreSQL 17 with `max_parallel_workers_per_gather = 2` and SSD storage, parallel workers cut wall-clock sequential scan times roughly 2.5× compared to single-worker execution; even against parallel baselines, our indexes eliminate 55%–99.9% of shared buffer I/O and run entirely single-threaded.)*
 
 ---
 
-## 5. Quantitative Trade-Off Analysis (Required Discussion)
+## 5. Quantitative Trade-Off Analysis (`04_tradeoff_benchmarks.sql`)
 
-Indexes are not free. In database architecture, every index represents a deliberate compromise between read acceleration, write throughput, and storage consumption.
+### Trade-Off 1: Disk Storage Overhead
+Measured directly via `pg_relation_size()` and `pg_indexes_size()`:
 
-### Trade-Off 1: Write Amplification (Insert Latency Penalty)
-When a new order arrives, PostgreSQL must write the heap tuple into a data page and sequentially traverse and update all associated index trees.
+| Table | Row Count | Heap Size | Total Index Size | Total Size | Index Overhead % |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **`orders`** | 800,000 | 137 MB | 43 MB | 180 MB | **+31.06%** |
+| **`order_items`** | 1,439,999 | 83 MB | 89 MB | 172 MB | **+107.31%** |
+| **`products`** | 25,000 | 3,824 kB | 1,544 kB | 5,408 kB | **+40.38%** |
+| **`customers`** | 10,000 | 1,704 kB | 1,080 kB | 2,824 kB | **+63.38%** |
+| **`sellers`** | 500 | 120 kB | 88 kB | 240 kB | **+73.33%** |
 
-Measured by inserting **25,000 orders** into an unindexed table (PK only) vs. a table with two additional secondary B-Trees:
+Individual Component C index footprints:
+- `idx_orders_customer_placed` (composite B-Tree on 800k rows): **24 MB**
+- `idx_order_items_product_id` (B-Tree on 1.44M rows): **10,056 kB** (~9.8 MB)
+- `idx_orders_flags_gin` (GIN on 800k array rows): **1,328 kB** (very compact because the tag vocabulary has low cardinality, storing compressed posting trees)
+- `idx_products_seller_id` (B-Tree on 25k rows): **192 kB**
+- Notice that on **`order_items`**, the combined index footprint (**89 MB**) actually **exceeds the table heap (83 MB)** due to `order_items_pkey` (31 MB), `uq_order_product` (48 MB), and `idx_order_items_product_id` (9.8 MB).
 
-```
-Unindexed Table Insert (PK only):          ~118 ms (211,864 rows/sec)
-Indexed Table Insert (PK + 2 B-Trees):     ~294 ms ( 85,034 rows/sec)
-Write Amplification Penalty:               +149% latency increase (~2.5× slower inserts)
-```
+### Trade-Off 2: Write Amplification (`INSERT` Latency Penalty)
+Measured by inserting **50,000 orders** into two identical tables (`bench_orders_unindexed` with PK only vs. `bench_orders_indexed` with PK + Composite B-Tree + GIN on `flags`):
 
-* **Architectural Impact**: For ultra-high write ingestion rates, unnecessary indexes must be avoided or replaced by partition pruning.
+| Benchmark | Rows Inserted | Measured Time | Throughput |
+| :--- | ---: | ---: | ---: |
+| **Unindexed** (`PK` only) | 50,000 | **376.334 ms** | ~132,861 rows/sec |
+| **Indexed** (`PK` + Composite B-Tree + GIN) | 50,000 | **744.375 ms** | ~67,170 rows/sec |
+| **Write Amplification Impact** | — | **+368.0 ms (+97.8%)** | **~1.98× slower writes** |
 
-### Trade-Off 2: Disk Storage Footprint Overhead
-Using `pg_relation_size()` and `pg_indexes_size()`, we observe the physical disk allocation:
-
-| Table | Heap Size (Data) | Index Size | Total Size | Index Overhead % |
-| :--- | :---: | :---: | :---: | :---: |
-| **`orders`** (200k rows) | 26.8 MB | 18.2 MB | 45.0 MB | **+67.9%** |
-| **`order_items`** (480k rows) | 24.1 MB | 22.4 MB | 46.5 MB | **+92.9%** |
-| **`products`** (25k rows) | 3.8 MB | 2.1 MB (incl. GIN) | 5.9 MB | **+55.3%** |
-
-* **GIN Index Specifics**: The inverted index on `products.tags` requires **840 KB** on disk. Unlike B-Trees, GIN uses a posting tree structure when elements are frequent, and incurs maintenance overhead during vacuuming and write buffer merges (`gin_pending_list_limit`).
-
----
-
-## 6. Optional Bonus: Citus Distributed Architecture
-
-For large-scale enterprise deployments, PostgreSQL can be sharded horizontally using the Citus extension:
-1. **Sharding Key**: Sharding `orders` by `order_id` or `customer_id` via `create_distributed_table('orders', 'customer_id')`.
-2. **Co-location**: Distributing `order_items` on `customer_id` co-locates customer line items on the same physical shard node, eliminating network shuffles during order history joins.
-3. **Execution Plan**: Citus coordinator parses the query, executes shard pruning, and pushes subqueries concurrently to multiple workers via distributed task DAGs.
+Every `INSERT` must update the heap tuple plus both B-Tree structures and the GIN pending list (`fastupdate`), doubling write latency. This is why we audited our query plans and **dropped unused secondary indexes** (such as `orders(placed_at, status)`).
 
 ---
 
-## 7. Oral Defense & Presentation Preparation Guide
+## 6. Note on Optional Citus Bonus
 
-### Anticipated Questions & Model Defenses
-
-* **Q: Why didn't you put the indexes in `01_schema.sql` initially?**  
-  * **Answer**: *"A rigorous performance and tuning study requires an authentic baseline measurement. By seeding realistic volume into the unindexed schema first, we capture the unindexed Seq Scans and buffer counts under EXPLAIN (ANALYZE, BUFFERS). Adding indexes in Component C allows us to measure and defend the exact before/after deltas."*
-
-* **Q: Why did you choose a GIN index instead of a B-Tree for product tags?**  
-  * **Answer**: *"B-Tree indexes index entire composite scalar values and only support scalar equality or prefix range comparisons. Products have an array column `tags TEXT[]`, and our query searches for array containment (`@>`). GIN is an inverted index that deconstructs arrays into distinct scalar elements with posting lists of row IDs, enabling fast bitwise set intersections."*
-
-* **Q: How does the composite index `(customer_id, placed_at DESC)` avoid sorting?**  
-  * **Answer**: *"B-Trees store keys in sorted order. By specifying `placed_at DESC` as the second attribute in the composite index, tuples matching `customer_id = 4287` are already physically ordered by descending date in the B-Tree leaf pages. The executor reads them in order, completely eliminating the Sort node from the execution plan."*
+The optional Citus distribution bonus (`docker compose --profile citus up -d`) was **not executed** because the provided standard course [`docker-compose.yml`](../docker-compose.yml) includes only `postgres:17`, `mongo:8`, `neo4j:5`, and `cassandra:5` (without a `citus` profile or Citus extension), and Ground Rule 2 strictly prohibits changing engine versions or adding services outside the course lab.

@@ -43,14 +43,12 @@ ORDER BY placed_at DESC;
 
 
 -- ----------------------------------------------------------------------------
--- QUERY 2: Product Multi-Tag Discovery via Array Containment (GIN Index)
+-- QUERY 2: High-Priority Insured Order Dispatch Filter (GIN Index on orders.flags)
 -- ----------------------------------------------------------------------------
 -- Tuned Plan Expectation:
---   - Replaces Seq Scan on products with a Bitmap Index Scan on idx_products_tags_gin
---     followed by a Bitmap Heap Scan.
---   - Fast posting list lookup: finds posting list for 'gaming' and posting list
---     for 'laptop', intersects them in memory, and fetches only candidate pages.
---   - Buffer reads and execution time drop dramatically.
+--   - Replaces Parallel Seq Scan on 800k orders with a Bitmap Index Scan on
+--     idx_orders_flags_gin followed by a Bitmap Heap Scan on only the ~0.2%
+--     matching rows.
 -- ----------------------------------------------------------------------------
 
 \echo '======================================================================'
@@ -59,16 +57,17 @@ ORDER BY placed_at DESC;
 
 EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS)
 SELECT
-    product_id,
-    sku,
-    title,
-    unit_price,
-    stock_qty,
-    tags
-FROM products
-WHERE is_active = TRUE
-  AND tags @> ARRAY['gaming', 'laptop']::TEXT[]
-ORDER BY unit_price ASC;
+    order_id,
+    customer_id,
+    status,
+    total_amount,
+    flags,
+    placed_at
+FROM orders
+WHERE flags @> ARRAY['priority', 'vip_insured']::TEXT[]
+  AND status IN ('paid', 'shipped')
+ORDER BY placed_at DESC
+LIMIT 50;
 
 
 -- ----------------------------------------------------------------------------

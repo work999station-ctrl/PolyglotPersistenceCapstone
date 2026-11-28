@@ -4,7 +4,8 @@
 // Engine: MongoDB 8 (database: souktech_catalog)
 //
 // Usage:
-//   Get-Content .\mongo\01_seed_catalog.js -Raw | docker exec -i advdb-mongo mongosh -u student -p student --authenticationDatabase admin --quiet
+//   docker cp mongo/01_seed_catalog.js advdb-mongo:/tmp/01_seed_catalog.js
+//   docker exec advdb-mongo mongosh -u student -p student --authenticationDatabase admin --quiet --file /tmp/01_seed_catalog.js
 // ============================================================================
 
 const dbCatalog = db.getSiblingDB("souktech_catalog");
@@ -342,19 +343,34 @@ for (const p of refProducts) {
 
 // ----------------------------------------------------------------------------
 // 4. Generate Remaining 24,985 Products (pg_product_id 16..25000)
-//    IDs, SKUs, seller_id, base_price, and is_active match PostgreSQL
-//    05_seed_volume.sql deterministically 1-to-1!
+//    IDs, SKUs, seller_id, category hierarchy, base_price, and is_active match
+//    PostgreSQL 05_seed_volume.sql deterministically 1-to-1!
 //    Each category uses its own authentic nested specs schema.
 // ----------------------------------------------------------------------------
-const categoriesMeta = [
-  { id: 5,  name: "Laptops",           slug: "laptops",         parent: "electronics" },
-  { id: 6,  name: "Smartphones",       slug: "smartphones",     parent: "electronics" },
-  { id: 7,  name: "Audio & Wearables", slug: "audio-wearables", parent: "electronics" },
-  { id: 8,  name: "Men Clothing",      slug: "men-clothing",    parent: "fashion" },
-  { id: 9,  name: "Footwear",          slug: "footwear",        parent: "fashion" },
-  { id: 10, name: "Technical Books",   slug: "technical-books", parent: "books-media" },
-  { id: 4,  name: "Home & Kitchen",    slug: "home-kitchen",    parent: null }
-];
+function resolveCategoryTemplate(pgCategoryId) {
+  // In PostgreSQL 05_seed_volume.sql, categories 11..100 have parent_category_id = (id % 10) + 1
+  const baseId = pgCategoryId <= 10 ? pgCategoryId : ((pgCategoryId % 10) + 1);
+  switch (baseId) {
+    case 1:
+    case 5:
+      return { name: "Laptops",           slug: "laptops",         parent: "electronics" };
+    case 6:
+      return { name: "Smartphones",       slug: "smartphones",     parent: "electronics" };
+    case 7:
+      return { name: "Audio & Wearables", slug: "audio-wearables", parent: "electronics" };
+    case 2:
+    case 8:
+      return { name: "Men Clothing",      slug: "men-clothing",    parent: "fashion" };
+    case 9:
+      return { name: "Footwear",          slug: "footwear",        parent: "fashion" };
+    case 3:
+    case 10:
+      return { name: "Technical Books",   slug: "technical-books", parent: "books-media" };
+    case 4:
+    default:
+      return { name: "Home & Kitchen",    slug: "home-kitchen",    parent: null };
+  }
+}
 
 const laptopBrands = ["Lenovo", "Dell", "HP", "Asus", "Acer"];
 const laptopCPUs = ["Core i5-1340P", "Core i7-1360P", "Core Ultra 5", "Ryzen 5 7535U", "Ryzen 7 7840HS"];
@@ -364,8 +380,8 @@ const sizesClothing = ["S", "M", "L", "XL"];
 const sizesShoe = ["40", "41", "42", "43", "44"];
 
 for (let pid = 16; pid <= TOTAL_PRODUCTS; pid++) {
-  const catTemplate = categoriesMeta[(pid - 16) % categoriesMeta.length];
   const pgCategoryId = (pid % 100) + 1;
+  const catTemplate = resolveCategoryTemplate(pgCategoryId);
   const cat = {
     id: pgCategoryId,
     name: catTemplate.name,
