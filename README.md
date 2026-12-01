@@ -15,12 +15,115 @@
 
 ---
 
+## ER / Schema Diagram (PostgreSQL Core)
+
+### Core Transactional 3NF Schema (7 Tables)
+
+```mermaid
+%%{init: {'theme': 'default', 'themeVariables': {'fontSize': '18px'}, 'er': {'fontSize': 16, 'entityPadding': 16, 'minEntityWidth': 150, 'layoutDirection': 'TB'}}}%%
+erDiagram
+    categories ||--o{ categories : "parent_id"
+    categories ||--o{ products : "categorizes"
+    sellers ||--o{ products : "lists"
+    customers ||--o{ orders : "places"
+    orders ||--|{ order_items : "contains"
+    products ||--o{ order_items : "ordered_as"
+    orders ||--|| payments : "settled_by"
+
+    categories {
+        int category_id PK
+        varchar name UK
+        varchar slug UK
+        int parent_category_id FK
+    }
+    sellers {
+        int seller_id PK
+        varchar store_name UK
+        contact_info_t contact
+        address_t business_address
+        numeric rating
+        boolean is_verified
+    }
+    customers {
+        int customer_id PK
+        varchar full_name
+        varchar email UK
+        address_t default_address
+        varchar loyalty_tier
+    }
+    products {
+        int product_id PK
+        int seller_id FK
+        int category_id FK
+        varchar sku UK
+        varchar title
+        numeric unit_price
+        int stock_qty
+        text_array tags
+        boolean is_active
+    }
+    orders {
+        bigint order_id PK
+        int customer_id FK
+        varchar status
+        address_t shipping_address
+        text_array flags
+        numeric total_amount
+        timestamptz placed_at
+    }
+    order_items {
+        bigint order_item_id PK
+        bigint order_id FK
+        int product_id FK
+        int quantity
+        numeric unit_price_at_purchase
+    }
+    payments {
+        bigint payment_id PK
+        bigint order_id FK
+        varchar payment_method
+        numeric amount
+        varchar payment_status
+        timestamptz paid_at
+    }
+```
+
+### Object-Relational Audit Inheritance Hierarchy (3 Tables)
+
+```mermaid
+%%{init: {'theme': 'default', 'themeVariables': {'fontSize': '18px'}, 'er': {'fontSize': 16, 'entityPadding': 18, 'minEntityWidth': 170, 'layoutDirection': 'TB'}}}%%
+erDiagram
+    audit_event ||--o{ order_audit_event : "INHERITS"
+    audit_event ||--o{ stock_audit_event : "INHERITS"
+
+    audit_event {
+        bigint event_id "DEFAULT nextval"
+        text actor_role
+        timestamptz occurred_at
+        text reason
+    }
+    order_audit_event {
+        bigint order_id
+        varchar old_status
+        varchar new_status
+    }
+    stock_audit_event {
+        int product_id
+        int old_qty
+        int new_qty
+    }
+```
+
+---
+
 ## Repository Structure
 
 ```text
 PolyglotPersistenceCapstone/
 ├── docker-compose.yml                  # Standard course lab (Postgres 17, Mongo 8, Neo4j 5, Cassandra 5)
-├── README.md                           # Master evaluation guide & exact marker commands
+├── README.md                           # Master evaluation guide, ER diagrams & exact marker commands
+├── report/                             # Written Capstone Report
+│   └── CAPSTONE_REPORT.md              # Full 8-15 page report (domain, ER, A/B/C, security, tuning, reflection)
 ├── postgres/                           # COMPONENT A: Object-Relational PostgreSQL Core
 │   ├── demo_component_a.sql            # Repeatable Component A live verification script (OR, Views, RLS, SP)
 │   └── initdb/                         # Auto-executed in alphabetical order on fresh Postgres startup
